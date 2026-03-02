@@ -1,0 +1,1036 @@
+================================================================================
+                    AI HEALTH VAULT - SYSTEM DOCUMENTATION
+                          Healthcare Appointment Platform
+================================================================================
+
+Version: 1.0
+Date: February 17, 2026
+Timezone: Egypt Standard Time (EET)
+Architecture: .NET Core API + Firebase (Firestore + Authentication)
+Frontend: Flutter Mobile App
+
+================================================================================
+                              1. SYSTEM OVERVIEW
+================================================================================
+
+AI Health Vault is a healthcare appointment booking and management platform that 
+connects patients with doctors for consultation services. The system facilitates:
+- Appointment scheduling and management
+- Clinic capacity management
+- Queue-based patient flow
+- Doctor availability management
+- Patient-doctor relationships and communication
+
+Key Principle: Simple, straightforward system without complex edge cases.
+Focus: Core functionality over advanced features.
+
+
+================================================================================
+                          2. USER ROLES & SEPARATION
+================================================================================
+
+2.1 FUNDAMENTAL DESIGN DECISION:
+- Accounts are role-specific: Either DOCTOR or PATIENT, never both
+- Separate user accounts required for different roles
+- Each user has ONE Firebase UID, ONE role, ONE profile type
+- No role switching or dual accounts
+
+2.2 PATIENT ROLE CAPABILITIES:
+- Register with personal health information
+  * Email (unique, login credential)
+  * Password
+  * Full name
+  * Phone number
+  * Blood type
+  * Date of birth
+- Browse and discover doctors by specialty
+- Book appointments based on doctor availability
+- View upcoming appointments
+- View appointment history
+- Cancel appointments anytime
+- Rate doctors (only after COMPLETED appointment)
+- Update personal profile and health information
+
+2.3 DOCTOR ROLE CAPABILITIES:
+- Register with professional information
+  * Email (unique, login credential)
+  * Password
+  * Full name
+  * Phone number
+  * Medical specialty (required)
+  * Clinic address (required)
+  * Consultation fee
+- Set clinic schedule (operating days and hours)
+- Set maximum daily appointment capacity
+- View daily appointments in queue order
+- View patient details for each appointment
+- Mark appointments as COMPLETED or NO-SHOW
+- Cancel appointments with reason selection
+- Accept or reject new bookings for current day onwards
+- Toggle accepting new appointments (affects future days only)
+- View patient ratings (read-only)
+
+
+================================================================================
+                    3. AUTHENTICATION & AUTHORIZATION
+================================================================================
+
+3.1 AUTHENTICATION FLOW:
+- Firebase Authentication handles user credentials
+- Login method: Email + Password ONLY (no username-based login)
+- Each user gets unique Firebase UID
+- JWT-based authentication with custom claims
+
+3.2 CUSTOM CLAIMS (Firebase JWT):
+These claims are added by backend API after user profile verification:
+
+FOR ALL USERS:
+- role: "patient" OR "doctor"
+- userId: Firestore document ID
+- email: User's email address
+
+FOR DOCTORS ONLY:
+- specialty: Medical specialty
+- acceptingAppointments: true/false (toggleable)
+
+FOR PATIENTS ONLY:
+- bloodType: Patient's blood type
+
+3.3 CUSTOM CLAIMS PURPOSE:
+- Embedded in every Firebase JWT token
+- Eliminates need for Firestore queries on every request
+- Authorization check happens on API without external Firebase calls
+- Claims refreshed automatically when Firebase issues new token
+
+3.4 PROFILE COMPLETION:
+- Patient Profile Completion:
+  * ALL fields mandatory at registration (email, password, name, phone, blood type, date of birth)
+  * Profile is COMPLETE immediately upon registration
+  * Account is visible and can receive bookings immediately
+  
+- Doctor Profile Completion:
+  * ALL fields mandatory at registration (email, password, name, phone, specialty, clinic address, consultation fee)
+  * Default schedule auto-created at registration (Monday-Friday 9 AM - 5 PM EET, capacity 20)
+  * Profile is COMPLETE immediately upon registration
+  * However: Doctor is INVISIBLE in search until acceptingAppointments toggled ON
+  * No separate "complete profile" step needed - all required data collected at registration
+
+
+================================================================================
+                        4. FIRESTORE DATA MODEL
+================================================================================
+
+4.1 COLLECTION: /doctors/{doctorId}
+Purpose: Central doctor profile document
+
+Fields:
+- email (string, unique, lowercase) - Firebase login credential
+- name (string) - Doctor's full name
+- specialty (string) - Medical specialty (Cardiology, Pediatrics, etc.)
+- phone (string) - Contact phone number
+
+- clinicAddress (string) - Clinic physical location
+- consultationFee (number) - Fee in Egyptian Pounds (EGP)
+- schedule (object) - Day-of-week based schedule (see 4.2)
+- acceptingAppointments (boolean) - Can new bookings be made?
+- ratingScore (number) - Average rating (0-5, calculated field)
+- totalRatings (number) - Count of ratings
+- createdAt (timestamp) - Registration date
+- updatedAt (timestamp) - Last profile update
+
+4.2 DOCTOR SCHEDULE STRUCTURE (nested in /doctors/{doctorId}):
+```
+schedule: {
+  "Monday": {
+    "open": boolean,
+    "startTime": "HH:MM" (24-hour format),
+    "endTime": "HH:MM" (24-hour format),
+    "capacity": number (max patients per day)
+  },
+  "Tuesday": { ... },
+  "Wednesday": { ... },
+  "Thursday": { ... },
+  "Friday": { ... },
+  "Saturday": { "open": false },
+  "Sunday": { "open": false }
+}
+```
+
+Default values (applied at doctor registration):
+- Monday-Friday: open=true, startTime="09:00", endTime="17:00", capacity=20
+- Saturday-Sunday: open=false
+
+Doctor can modify schedule anytime. Changes apply only to future dates.
+
+4.3 COLLECTION: /doctors/{doctorId}/reviews/{reviewId}
+Purpose: Patient reviews and ratings for doctor
+
+Fields:
+- patientId (string) - Patient who left review (reference)
+- patientName (string) - Patient's name (snapshot)
+- rating (number) - 1-5 stars
+- comment (string) - Optional review text
+- appointmentId (string) - Reference to COMPLETED appointment
+- createdAt (timestamp) - When review was posted
+- updatedAt (timestamp) - Last edited
+
+Constraints:
+- Patient can only rate after COMPLETED appointment
+- One rating per patient per appointment
+- Patient can update review later
+- Doctor cannot delete reviews
+- Ratings update parent doctor document ratingScore automatically
+
+4.4 COLLECTION: /patients/{patientId}
+Purpose: Patient profile document
+
+Fields:
+- email (string, unique, lowercase) - Firebase login credential
+- name (string) - Patient's full name
+- phone (string) - Contact phone number
+- bloodType (string) - Blood type (A, B, AB, O with +/-)
+- dateOfBirth (date) - Date of birth
+- medicalHistory (string) - Optional medical history notes
+- createdAt (timestamp) - Registration date
+- updatedAt (timestamp) - Last profile update
+
+Patient can update any field anytime after registration.
+
+4.5 COLLECTION: /appointments/{appointmentId}
+Purpose: Single source of truth for all appointments
+
+Fields (Core):
+- patientId (string) - Reference to patient
+- doctorId (string) - Reference to doctor
+- appointmentDate (date) - Date of appointment (format: YYYY-MM-DD)
+- queueNumber (number) - Sequential queue position for that day (1, 2, 3, ...)
+- status (string) - One of: PENDING, COMPLETED, CANCELLED, NO-SHOW
+- createdAt (timestamp) - When appointment was booked
+- updatedAt (timestamp) - Last status update
+
+Fields (Patient Data Snapshot):
+- patientDataSnapshot (object) - Immutable copy of patient info at booking time
+  * name
+  * phone
+  * bloodType
+  * dateOfBirth
+  Purpose: Historical accuracy, shows patient info as it was when appointment booked
+
+Fields (Doctor Info):
+- doctorName (string) - Doctor name (snapshot)
+- specialty (string) - Doctor's specialty (snapshot)
+
+- clinicAddress (string) - Clinic address (snapshot)
+- consultationFee (number) - Fee at time of booking (snapshot)
+
+Fields (History & Audit):
+- cancellationReason (string) - If status=CANCELLED, why? (Doctor-provided or "Patient cancelled")
+- cancelledBy (string) - Who cancelled: "patient" or "doctor"
+- lastActionLog (string) - Human-readable action log entry
+  * Examples:
+    - "Cancelled by Patient at 2026-02-17 14:00"
+    - "Completed by Doctor at 2026-02-17 15:30"
+    - "No-show marked by Doctor at 2026-02-17 17:05"
+    - "Booked by Patient at 2026-02-16 10:15"
+
+NO DUPLICATION: Single document serves both patient and doctor views.
+Patient queries: SELECT * FROM appointments WHERE patientId == currentUserUid
+Doctor queries: SELECT * FROM appointments WHERE doctorId == currentDoctorId
+
+4.6 DATA MODEL CONSTRAINTS:
+- No duplicate appointment records
+- Timestamps always in UTC (stored), displayed as EET (client-side)
+- All emails stored lowercase for case-insensitive matching
+- Queue numbers are display-only, not renumbered on cancellation
+- Patient data at booking time is immutable snapshot
+
+
+================================================================================
+                    5. APPOINTMENT BOOKING WORKFLOW
+================================================================================
+
+5.1 SEARCH & DISCOVERY (Patient):
+Patient searches for doctors with these filters (AND logic, all must match):
+1. Calendar day is opening day (schedule.{dayOfWeek}.open == true)
+2. Doctor is accepting appointments (acceptingAppointments == true)
+3. (Optional) Filter by specialty
+
+Result: List of available doctors with:
+- Name, specialty, clinic address, consultation fee
+- Average rating (if any)
+- NO available slot count shown
+- NO specific time slots shown
+
+5.2 BOOKING INITIATION (Patient):
+1. Patient selects doctor
+2. Patient selects preferred appointment date
+3. System validates:
+   - Date is not in past (must be today or future)
+   - Date is not beyond 30 days from today
+   - Doctor's clinic is open on that day (schedule check)
+   - Doctor's clinic has available capacity for that date
+   
+4. System calculates next queue number:
+   - Count existing PENDING/COMPLETED appointments for that date and doctor
+   - Queue number = count + 1
+   - Queue numbers increment sequentially (1, 2, 3, ...)
+
+5.3 TIME WINDOW:
+- Patient does NOT select specific time
+- Appointment is scheduled for the date only
+- Doctor's clinic open times define the consultation window
+- Example: Doctor 9 AM - 5 PM, all appointments for that day happen within this window
+- Doctor manages when to see each queued patient
+- Queue number determines order, not specific time slot
+- Doctor sees queue list and calls patients in order
+
+5.4 CAPACITY VALIDATION:
+- Capacity defined per doctor per day of week
+- Example: Monday capacity 20 means max 20 appointments for any Monday
+- Existing appointments count ONLY PENDING and COMPLETED (not CANCELLED)
+- NO-SHOW appointments also count toward capacity
+- If existing appointments >= capacity, booking rejected
+
+5.5 APPOINTMENT CREATION:
+- Appointment document created with status=PENDING
+- queueNumber assigned
+- startTime and endTime calculated
+- patientDataSnapshot taken (immutable copy)
+- Doctor information snapshot taken
+- lastActionLog = "Booked by Patient at {timestamp}"
+- Appointment visible to both patient and doctor immediately
+
+5.6 APPOINTMENT VISIBILITY:
+Doctor sees appointment in queue list (today's view is primary)
+Patient sees appointment in upcoming/history list
+
+
+================================================================================
+                    6. APPOINTMENT STATUS LIFECYCLE
+================================================================================
+
+6.1 STATUS DEFINITIONS:
+
+PENDING:
+- Initial state upon booking
+- Appointment is confirmed, waiting for doctor to start consultation
+- Patient can cancel anytime
+- Doctor can cancel (anytime) or mark as COMPLETED/NO-SHOW
+
+COMPLETED:
+- Doctor has finished consultation with patient
+- Doctor manually clicks "Complete Appointment"
+- Marks end of patient-doctor interaction
+- Patient can now rate the doctor
+- Terminal state, no further changes allowed
+- lastActionLog updated
+
+NO-SHOW:
+- Patient did not arrive for appointment
+- Doctor manually marks after appointment time passes
+- Doctor responsibility to mark
+- Patient cannot rate this appointment
+- Terminal state, no further changes allowed
+- lastActionLog updated
+
+CANCELLED:
+- Appointment cancelled before completion
+- Either party can initiate anytime while status is PENDING
+- Terminal state, no further changes allowed
+- lastActionLog updated with cancellation reason
+
+6.2 VALID STATUS TRANSITIONS:
+PENDING → COMPLETED (doctor action)
+PENDING → CANCELLED (patient or doctor action)
+PENDING → NO-SHOW (doctor action, after time passes)
+
+COMPLETED → (locked, no transitions)
+CANCELLED → (locked, no transitions)
+NO-SHOW → (locked, no transitions)
+
+No backwards transitions. Once final state reached, appointment is locked.
+
+6.3 CANCELLATION RULES & RESTRICTIONS:
+
+PATIENT CANCELLATION:
+- Can cancel only if status == PENDING
+- Can cancel anytime (no time restrictions)
+- Cancellation reason: Not required (defaults to "Patient cancelled")
+- UI: "Cancel" button visible while status is PENDING
+
+DOCTOR CANCELLATION:
+- Can cancel anytime (no time restrictions)
+- Can cancel if status == PENDING (only)
+- MUST select reason from dropdown:
+  * "Emergency"
+  * "Personal"
+  * "Medical Emergency"
+  * "Clinic Closure"
+  * "Other"
+- cancellationReason field records selected reason
+- cancelledBy field = "doctor"
+- Patient receives notification (TBD in Flutter app)
+
+6.4 APPOINTMENT COMPLETION (Doctor):
+- Doctor clicks "Mark as Completed" after consultation ends
+- Can complete anytime after appointment startTime passes
+- Technically can complete during appointment or after
+- Status changes to COMPLETED
+- lastActionLog = "Completed by Doctor at {timestamp}"
+- Patient now eligible to rate
+
+6.5 NO-SHOW MARKING (Doctor):
+- Doctor marks manually after appointment time elapses
+- Example: 2 PM appointment not completed by 2:30 PM → doctor marks NO-SHOW
+- No automatic job runs
+- Doctor's responsibility
+- If doctor forgets, appointment stays PENDING indefinitely
+- Pattern: Doctor reviews end-of-day queue, marks remaining PENDING as NO-SHOW
+
+
+================================================================================
+                    7. CLINIC SCHEDULE MANAGEMENT
+================================================================================
+
+7.1 SCHEDULE STRUCTURE:
+- Stored as JSON object with day-of-week keys
+- Each day has: open (bool), startTime (HH:MM), endTime (HH:MM), capacity (number)
+- Applied to repeating weekly pattern
+- No special holiday closures initially (future feature)
+
+7.2 SCHEDULE MODIFICATION:
+- Doctor can edit schedule anytime
+- Changes apply to all future occurrences of that day
+- Example: Doctor updates Monday hours to 10 AM - 4 PM
+  * All future Mondays use 10 AM - 4 PM
+  * Past Mondays unaffected (historical data preserved)
+  * Existing appointments on future Mondays:
+    - Remain scheduled as-is
+    - If appointment falls outside new hours: Soft warning to doctor
+    - No automatic cancellation
+    - Doctor must manually handle conflicts
+
+7.3 CAPACITY MODIFICATION:
+- Doctor can change daily capacity per day anytime
+- New capacity applies only to future bookings
+- Existing appointments unaffected
+- Example: Doctor has 20 appointments, lowers capacity to 10
+  * 20 existing appointments stay
+  * New bookings blocked after 10th slot filled
+  * Doctor sees warning: "You have 20 existing appointments. Lowering capacity to 10 will stop new bookings, but you must still see existing 20."
+
+7.4 DOCTOR ACCEPTING APPOINTMENTS TOGGLE:
+- Binary toggle: acceptingAppointments = true/false
+- When OFF: Doctor hidden from search results
+- When OFF: "Book Now" button disabled for all future dates
+- When OFF: No new bookings possible
+- Affects TODAY and ALL FUTURE dates equally
+- Does NOT affect already-booked PENDING appointments
+- Does NOT affect past appointments
+- Use case: Doctor closes clinic mid-week, wants to hide immediately
+
+7.5 SCHEDULE FOR CURRENT DAY CLOSING:
+- Separate "stop working today" mechanism (TBD implementation detail)
+- If doctor closes TODAY: Affects today only
+- Existing PENDING bookings for today proceed normally
+- Does NOT prevent patient walk-ins (feature removed per solution 7)
+- Example: Doctor wants to close at 2 PM (normally 5 PM)
+  - Option 1: Edit today's hours to end at 2 PM (affects visibility)
+  - Option 2: Manually mark existing appointments after 2 PM as CANCELLED
+
+
+================================================================================
+                        8. PATIENT VISIBILITY & SEARCH
+================================================================================
+
+8.1 DOCTOR DISCOVERY (What Patients See):
+For each doctor in search results:
+- Doctor name
+- Medical specialty
+- Clinic address (location/neighborhood)
+- Consultation fee (EGP)
+- Average rating (if rated)
+- NOT SHOWN: Available slots, schedule details, capacity
+
+8.2 DOCTOR SEARCH FILTERS:
+Patient can search/filter by:
+- Specialty keyword
+- Clinic location/name (optional)
+- Combined: Show only doctors matching criteria AND accepting appointments
+
+8.3 DOCTOR IS VISIBLE IF:
+- Doctor is accepting bookings (acceptingAppointments == true)
+- Doctor's clinic open on at least one day in next 30 days
+
+8.4 DOCTOR IS HIDDEN IF:
+- acceptingAppointments == false
+- Any future-planned suspension (TBD, not in phase 1)
+
+8.5 DOCTOR PROFILE VIEW (Detail Page):
+Patient clicks on doctor to see:
+- Full doctor name
+- Specialty
+- Clinic address
+- Consultation fee
+- Patient ratings and comments (reviews)
+- Doctor's clinic schedule (operating hours)
+- Appointment history with this doctor (read-only)
+- "Book Appointment" button (enabled/disabled based on availability)
+
+8.6 NO BOOKING CAPACITY DISPLAY:
+- Patient never sees "5 slots available"
+- Patient attempts to book and gets:
+  * Success: Appointment confirmed
+  * Failure: "No availability for selected date" (if fully booked)
+  * Failure: "Clinic closed on selected date"
+
+
+================================================================================
+                    9. DOCTOR'S APPOINTMENT MANAGEMENT
+================================================================================
+
+9.1 DAILY QUEUE VIEW (Primary):
+Doctor's main interface shows TODAY's appointments ordered by queue number:
+
+Queue #1 - Patient Name A - PENDING/COMPLETED/NO-SHOW
+Queue #2 - Patient Name B - PENDING/COMPLETED/NO-SHOW
+...etc
+
+Additional info per appointment:
+- Patient name
+- Patient phone number
+- Queue number
+- Status
+- Appointment time (9:00 AM, etc.)
+- Whether booked online or... (walk-in removed per solution 7)
+
+9.2 DAILY QUEUE ACTIONS:
+For each PENDING appointment:
+- "Start Consultation" (mark visible start, UI only, optional)
+- "Complete" (change status to COMPLETED)
+- "Mark as No-Show" (change status to NO-SHOW)
+- "Cancel" (with reason dropdown)
+
+For non-PENDING appointments:
+- View-only
+
+9.3 FUTURE APPOINTMENTS VIEW:
+Separate tab/section showing:
+- PENDING appointments for future dates
+- Grouped by date
+- Sortable by date
+- Can cancel from here (with reason)
+
+9.4 NOTIFICATION/ALERTS TO DOCTOR:
+When patient books:
+- Real-time notification in app (TBD, not in API scope)
+- Appointment appears in queue immediately
+
+When patient cancels:
+- Status updates to CANCELLED
+- Doctor sees in history
+- Optional notification (TBD)
+
+9.5 PERSONAL INFORMATION EACH DOCTOR SEES:
+For each patient appointment:
+- Patient name
+- Patient phone number
+- Patient blood type (from snapshot)
+- Patient date of birth (from snapshot)
+- All from appointment time (immutable)
+- NOT: Full patient profile access
+- NOT: Password or authentication details
+
+
+================================================================================
+                        10. PATIENT'S APPOINTMENT VIEW
+================================================================================
+
+10.1 UPCOMING APPOINTMENTS:
+Patient sees:
+- Doctor name
+- Doctor specialty
+- Clinic address
+- Appointment date and time
+- Queue number
+- Status (PENDING)
+- Consultation fee
+- "Cancel" button (if eligible)
+- "Directions to clinic" button (TBD, optional)
+
+10.2 APPOINTMENT HISTORY:
+Past appointments listed with:
+- Doctor name and specialty
+- Appointment date (past)
+- Status (COMPLETED, CANCELLED, NO-SHOW)
+- Consultation fee
+- Rating if left (or "Rate doctor" button)
+- "View details" option
+
+10.3 PATIENT CANCELLATION FLOW:
+- Patient sees upcoming PENDING appointment
+- "Cancel" button visible
+- Click cancel: Confirmation dialog
+- Reason: Not required
+- Submits cancellation
+- Status changes to CANCELLED
+- Appears in history marked as cancelled
+- Does NOT show cancellation reason to patient (internal only)
+
+10.4 PATIENT RATING FLOW:
+- After appointment status becomes COMPLETED
+- "Rate Doctor" button appears in history
+- Patient clicks → Rating form
+- Rate 1-5 stars (required)
+- Optional comment (max 500 characters)
+- Submit
+- Review posted to /doctors/{doctorId}/reviews collection
+- Visible to all patients searching that doctor
+- Doctor cannot delete, can only see it
+
+
+================================================================================
+                        11. QUEUE MANAGEMENT RULES
+================================================================================
+
+11.1 QUEUE NUMBER ASSIGNMENT:
+- Sequential per day per doctor
+- Starts at 1 for each calendar day
+- Increments by 1 for each new appointment
+- Example for Monday:
+  * First booking: Queue #1
+  * Second booking: Queue #2
+  * If one cancels/no-show: Gap remains (don't renumber)
+  * Third booking: Queue #3
+
+11.2 DAILY RESET:
+- Queue counter resets at midnight EET (Egypt timezone)
+- Example: Last appointment Monday 11 PM = Queue #20
+- First appointment Tuesday 12:01 AM = Queue #1
+- NOT continuous 24-hour numbering
+
+11.3 QUEUE NUMBERS & TIMING:
+- Queue number determines the order patient will be seen
+- Exact timing is at doctor's discretion based on clinic's open hours
+- Doctor sees Queue #1, then Queue #2, then Queue #3, etc.
+- No fixed time slots assigned to queue numbers
+- Doctor manages pace of seeing patients throughout the day
+
+11.4 GAPS IN QUEUE:
+- Cancelled appointments leave queue number gaps
+- Doctor sees: Queue #1, Queue #2, [gap] Queue #4, Queue #5
+- Gaps are acceptable and expected
+- No renumbering or consolidation
+- Simpler than maintaining continuous numbering
+
+11.5 WALK-IN APPOINTMENTS:
+- FEATURE REMOVED (solution 7)
+- All appointments must be booked through system
+- Doctor cannot manually add unregistered patients
+- If walk-in occurs, patient must register in system first
+
+
+================================================================================
+                    12. TIMEZONE & DATETIME HANDLING
+================================================================================
+
+12.1 SYSTEM TIMEZONE:
+- Business operates in Egypt Standard Time (EET)
+- UTC+2 (no daylight saving in Egypt)
+- All business logic times reference EET
+
+12.2 STORAGE:
+- All timestamps stored in UTC in Firestore
+- Firestore server stores UTC-0 timestamps
+- Examples: 2026-02-17T12:00:00Z
+
+12.3 DISPLAY:
+- API converts UTC to EET when returning times to client
+- Flutter app receives times in EET
+- Patient and doctor both see EET times
+- No client-side timezone selection
+- All users see Egypt time regardless of physical location
+
+12.4 APPOINTMENT DATES:
+- Stored as date only (YYYY-MM-DD format)
+- Example: "2026-02-17"
+- Times stored as HH:MM string (24-hour format)
+- Example: "14:30" = 2:30 PM
+
+12.5 SCHEDULE HOURS:
+- Stored as HH:MM times (24-hour format)
+- Example: startTime: "09:00", endTime: "17:00"
+- Always represents Egypt time
+- No timezone conversions needed for schedule
+
+12.6 BOOKING WINDOW:
+- Appointments can be booked from today onwards
+- Maximum 30 days in advance
+- Example: Today is Feb 17, can book until Mar 19
+- After Mar 19, that date is no longer available this cycle
+
+
+================================================================================
+                    13. DEFAULT VALUES & INITIAL CONFIG
+================================================================================
+
+13.1 DOCTOR REGISTRATION DEFAULTS:
+When new doctor registers, system automatically assigns:
+- Schedule: Monday-Friday, 9 AM - 5 PM (EET)
+- Capacity: 20 patients per day (all days)
+- acceptingAppointments: false (invisible in search until toggled ON)
+- ratingScore: 0
+- totalRatings: 0
+
+13.2 PATIENT REGISTRATION DEFAULTS:
+When new patient registers, system:
+- Creates patient profile document with all required fields
+- No additional defaults (all information collected at registration)
+- Profile is COMPLETE immediately
+- Immediately eligible to book appointments
+
+13.3 APPOINTMENT DEFAULTS:
+When appointment created:
+- Queue number based on existing appointments + 1
+- Status: PENDING
+- cancellationReason: null (set only if cancelled)
+- Appointment scheduled for the day, timing handled by doctor
+
+
+================================================================================
+                        14. BUSINESS RULES & CONSTRAINTS
+================================================================================
+
+14.1 EMAIL UNIQUENESS:
+- One email = one account
+- Email used for Firebase login
+- Email case-insensitive (stored lowercase)
+- Cannot create two accounts with same email
+
+14.2 BOOKING CONSTRAINTS:
+- Cannot book past dates (date >= today)
+- Cannot book beyond 30 days ahead
+- Cannot book on clinic's closed days
+- Cannot book when doctor capacity exceeded for that day
+- Cannot book when doctor is not accepting appointments
+
+14.3 PROFILE COMPLETENESS:
+- Doctor must set schedule before accepting bookings
+- Patient provides all info at registration (no incomplete accounts)
+
+14.4 APPOINTMENT OWNERSHIP:
+- Patient can only see their own appointments
+- Doctor can only see their own appointments
+- No cross-viewing of other users' appointments
+
+14.5 RATING ELIGIBILITY:
+- Patient can rate only after COMPLETED appointment
+- One rating per patient per appointment (no duplicates)
+- Patient can edit own rating anytime
+- Doctor cannot remove ratings
+- Ratings visible to all patients viewing doctor profile
+
+14.6 CAPACITY RULES:
+- Capacity applies per day of week (e.g., "Monday capacity 20")
+- Existing appointments NOT auto-cancelled if capacity lowered
+- Only blocks new bookings after capacity reached
+- Walk-in feature removed (no manual overrides)
+
+14.7 CANCELLATION TIME WINDOWS:
+- Patient: Can cancel anytime while status is PENDING
+- Doctor: Can cancel anytime with mandatory reason
+- After cancellation, appointment is terminal (locked)
+
+14.8 SCHEDULE MODIFICATION IMPACTS:
+- Changes apply only to future bookings
+- Existing appointments preserved even if new schedule conflicts
+- Doctor responsible for manual consolidation of conflicts
+
+
+================================================================================
+                    15. DATA QUERY PATTERNS (Conceptual)
+================================================================================
+
+15.1 PATIENT SEARCH FOR DOCTORS:
+Query: SELECT doctors WHERE
+  - (schedule.{dayOfWeek}.open == true) AND
+  - (acceptingAppointments == true)
+  - Optional: (specialty == search_term)
+Result: Filtered list of available doctors
+
+15.2 DOCTOR VIEW OWN APPOINTMENTS:
+Query: SELECT appointments WHERE
+  - (doctorId == currentDoctorId) AND
+  - (appointmentDate == today)
+  - Sorted by queueNumber ASC
+Result: Today's queue in order
+
+15.3 PATIENT VIEW UPCOMING APPOINTMENTS:
+Query: SELECT appointments WHERE
+  - (patientId == currentPatientUid) AND
+  - (appointmentDate >= today) AND
+  - (status == "PENDING")
+  - Sorted by appointmentDate ASC
+Result: Upcoming bookings
+
+15.4 PATIENT VIEW APPOINTMENT HISTORY:
+Query: SELECT appointments WHERE
+  - (patientId == currentPatientUid) AND
+  - (appointmentDate < today)
+  - Sorted by appointmentDate DESC
+Result: Past appointments
+
+15.5 CHECK CAPACITY FOR BOOKING:
+Query: COUNT appointments WHERE
+  - (doctorId == selectedDoctorId) AND
+  - (appointmentDate == selectedDate) AND
+  - (status != "CANCELLED")
+  - Compare count to schedule.{dayOfWeek}.capacity
+- Doctor's clinic also open that day (schedule.{dayOfWeek}.open == true)
+Result: true (can book) or false (fully booked or clinic closed)
+================================================================================
+                        16. ERROR HANDLING & VALIDATION
+================================================================================
+
+16.1 AUTHENTICATION ERRORS:
+- Invalid email/password: "Invalid credentials"
+- Email not found: "User not found"
+- Email already registered: "Email already in use"
+
+16.2 BOOKING ERRORS:
+- Clinic closed date: "Clinic is closed on this date"
+- Fully booked: "No availability for this date"
+- Doctor not accepting: "Doctor is not accepting new appointments"
+- Capacity exceeded: "Clinic at capacity, cannot book"
+- Past date selected: "Cannot book appointments in the past"
+- Beyond 30 days: "Can only book up to 30 days in advance"
+
+16.3 CANCELLATION ERRORS:
+- Not a PENDING appointment: "Can only cancel pending appointments"
+- Reason missing (doctor): "Please select a cancellation reason"
+
+16.4 SCHEDULE ERRORS:
+- Invalid time range: "End time must be after start time"
+- No operating days: "Must be open at least one day per week"
+
+
+================================================================================
+                    17. AUDIT & HISTORY TRACKING
+================================================================================
+
+17.1 LASTACTIONLOG FIELD:
+- Simple string field in appointment document
+- Records most recent significant action
+- Format: "Action by UserType at YYYY-MM-DD HH:MM"
+- Examples:
+  * "Booked by Patient at 2026-02-17 10:15"
+  * "Completed by Doctor at 2026-02-17 15:30"
+  * "Cancelled by Patient at 2026-02-17 14:00"
+  * "Cancelled by Doctor - Emergency at 2026-02-17 09:45"
+  * "Marked no-show by Doctor at 2026-02-17 17:05"
+
+17.2 AUDIT PURPOSE:
+- Provides user-readable history
+- Shows who did what and when
+- NO detailed change history (field-level tracking)
+- NO activity log collection (single field per appointment)
+
+17.3 UPDATES TO LASTACTIONLOG:
+Every status change updates this field immediately
+
+
+================================================================================
+                        18. SESSION & TOKEN MANAGEMENT
+================================================================================
+
+18.1 FIREBASETOKEN:
+- 1-hour default expiration (Firebase standard)
+- Contains custom claims
+- Auto-refreshes when expired
+- Firebase SDK handles refresh transparently
+
+18.2 CUSTOM CLAIMS:
+- Included in every new token Firebase issues
+- Updated when backend sets new claims
+- Valid until claims are changed by backend
+
+18.3 LOGOUT:
+- Device-local: Only logs out current device
+- Token deleted from app storage
+- Other devices remain logged in (no global logout)
+
+18.4 MULTI-DEVICE LOGIN:
+- Each device maintains separate token
+- Logout on Device A does NOT affect Device B
+- No session tracking between devices
+- Acceptable limitation for MVP
+
+
+================================================================================
+                        19. FUTURE FEATURES (Out of Scope)
+================================================================================
+
+These features are NOT part of Phase 1, planned for future:
+- Admin dashboard for system management
+- Appointment rescheduling (currently cancel + rebook)
+- Doctor verification system
+- SMS/push notifications (mentioned but not detailed)
+- Payment processing
+- Insurance integration
+- Holiday schedule management
+- Multi-clinic support for doctors
+- Appointment notes/reason for visit
+- Prescription management
+- Video consultation integration
+- Appointment reminders
+- Doctor availability by time slot (currently day-based)
+- Waiting time estimates
+- Doctor specialization filtering optimization
+
+
+================================================================================
+                        20. IMPLEMENTATION PRIORITIES
+================================================================================
+
+PHASE 1 (MVP - Core):
+1. Authentication (Firebase setup, custom claims)
+2. Doctor registration + schedule creation with defaults
+3. Patient registration
+4. Doctor search and filtering
+5. Appointment booking and capacity validation
+6. Appointment cancellation (with time restrictions)
+7. Doctor queue view and status management
+8. Patient history and upcoming appointments view
+
+PHASE 2 (Stabilization):
+1. Ratings and reviews system
+2. Dynamic queue management UI
+3. Notification system
+4. Enhanced error handling
+
+PHASE 3 (Enhancement):
+1. Future features listed in section 19
+
+
+================================================================================
+                            21. API LAYER OVERVIEW
+================================================================================
+
+NOTE: API endpoints are conceptual (code in separate implementation guide)
+
+AUTHENTICATION ENDPOINTS:
+- POST /api/auth/register (patient or doctor)
+- POST /api/auth/login (email + password)
+- POST /api/auth/logout
+- POST /api/auth/verify-token
+
+DOCTOR ENDPOINTS:
+- GET /api/doctors (search with filters)
+- GET /api/doctors/{doctorId} (profile details)
+- GET /api/doctors/{doctorId}/reviews (ratings)
+- PUT /api/doctors/{doctorId}/schedule (update hours/capacity)
+- PUT /api/doctors/{doctorId}/accepting-appointments (toggle)
+- GET /api/doctors/{doctorId}/appointments (today's queue)
+- GET /api/doctors/{doctorId}/appointments/future (future appointments)
+
+APPOINTMENT ENDPOINTS:
+- POST /api/appointments (create/book)
+- GET /api/appointments/{appointmentId}
+- PUT /api/appointments/{appointmentId}/status (update status)
+- PUT /api/appointments/{appointmentId}/cancel (cancel with reason)
+- GET /api/appointments/patient (patient's appointments)
+- GET /api/appointments/doctor (doctor's appointments)
+
+PATIENT ENDPOINTS:
+- GET /api/patient/profile
+- PUT /api/patient/profile
+- GET /api/patient/appointments
+- POST /api/patient/appointments/{appointmentId}/rate
+
+No endpoints expose:
+- Password hashes
+- Firebase UID details
+- Internal system identifiers
+- Audit logs (read-only implicit in lastActionLog)
+
+
+================================================================================
+                            22. INTEGRATION POINTS
+================================================================================
+
+22.1 FIREBASE INTEGRATION:
+- Authentication: Email/password user management
+- Firestore: Real-time database for all collections
+- Admin SDK: Backend custom claims management
+- JWT validation: Verify idToken on each request
+
+22.2 FLUTTER INTEGRATION:
+- Firebase Auth SDK: Handle registration/login UI
+- Firestore SDK: Real-time data sync
+- Secure Storage: Store authentication tokens
+- DateTime handling: Convert UTC to EET display
+
+22.3 .NET API INTEGRATION:
+- Firebase Admin SDK (.NET package): Custom claims, token validation
+- Firestore SDK (.NET package): Database operations
+- JWT handling: Validate and extract claims
+- DateTime utilities: Egypt timezone conversions
+
+
+================================================================================
+                            GLOSSARY OF TERMS
+================================================================================
+
+acceptingAppointments: Boolean flag on doctor profile enabling/disabling
+                       new bookings
+
+Appointment: Document linking patient, doctor, date/time, and status
+
+Capacity: Maximum number of patients doctor can see in one day
+
+EET: Egypt Standard Time (UTC+2)
+
+customClaims: User metadata added to Firebase JWT token by backend
+
+Firestore: Google's NoSQL database used for data storage
+
+(removed)
+
+JWT: JSON Web Token containing user authentication and custom claims
+
+lastActionLog: String recording most recent appointment status change
+
+NO-SHOW: Appointment status when patient didn't arrive
+
+patientDataSnapshot: Immutable copy of patient info at booking time
+
+PENDING: Appointment status (initial state after booking)
+
+Queue Number: Sequential position in doctor's daily patient list
+
+ratingScore: Average of all patient ratings for a doctor (1-5)
+
+Reviews: Sub-collection under doctors containing patient ratings
+
+Schedule: Doctor's weekly operating hours and daily capacity
+
+UTC: Coordinated Universal Time (server storage standard)
+
+
+================================================================================
+                            END OF DOCUMENTATION
+================================================================================
+
+This document represents the complete business logic, constraints, and design
+decisions for the AI Health Vault system. Refer to this document when:
+- Building API endpoints
+- Writing database queries
+- Implementing authorization checks
+- Designing Flutter app screens
+- Testing edge cases
+- Creating API documentation
+
+Version History:
+- v1.0 (Feb 17, 2026): Initial complete documentation based on requirements
+                        and design solutions 1-16
+

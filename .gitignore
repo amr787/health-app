@@ -1,0 +1,195 @@
+# ============================================================================
+# .NET Core & C# Build Files
+# ============================================================================
+bin/
+obj/
+*.dll
+*.exe
+*.pdb
+*.so
+*.dylib
+*.su
+*.o
+*.a
+*.lib
+
+
+# ============================================================================
+# Visual Studio / Rider IDE
+# ============================================================================
+.vs/
+.vscode/
+.idea/
+*.swp
+*.swo
+*~
+*.user
+*.userosscache
+*.sln.docstates
+*.suo
+.DS_Store
+Thumbs.db
+
+# VS Code workspace settings
+.vscode/settings.json
+.vscode/launch.json
+.vscode/extensions.json
+
+
+# ============================================================================
+# NuGet package management
+# ============================================================================
+*.nupkg
+*.snupkg
+.nuget/
+packages/
+.paket/paket.exe
+paket-files/
+
+# Local NuGet cache
+~/.nuget/
+
+# ============================================================================
+# Build Output & Artifacts
+# ============================================================================
+dist/
+build/
+_build/
+.build/
+publish/
+PublishProfiles/
+*.publishsettings
+*.azurePubxml
+
+# Generated files
+*.generated.cs
+*.g.cs
+
+
+# ============================================================================
+# Database & Cache Files
+# ============================================================================
+*.db
+*.db-shm
+*.db-wal
+*.sqlite
+*.sqlite3
+.cache/
+
+
+# ============================================================================
+# Logs & Temporary Files
+# ============================================================================
+logs/
+*.log
+*.logs
+*.logg
+npm-debug.log*
+yarn-debug.log*
+yarn-error.log*
+
+# dotnet watch command temporary files
+.watched/
+
+
+# ============================================================================
+# Runtime & Temporary Files
+# ============================================================================
+*.tmp
+*.temp
+tmp/
+temp/
+*.bak
+*.backup
+~*
+
+
+# ============================================================================
+# OS-Specific Files
+# ============================================================================
+.DS_Store
+.DS_Store?
+._*
+.Spotlight-V100
+.Trashes
+ehthumbs.db
+desktop.ini
+Thumbs.db
+
+
+# ============================================================================
+# Test Coverage
+# ============================================================================
+coverage/
+*.coverage
+*.coveragexml
+OpenCover/
+CodeCoverage/
+
+
+# ============================================================================
+# Documentation Generated Files
+# ============================================================================
+docs/_build/
+site/
+
+
+# ============================================================================
+# IDE Files to Ignore
+# ============================================================================
+.editorconfig.user
+.rproj.user
+*.jfm
+
+# ReSharper cache
+_ReSharper*/
+*.resharper.user
+*.resharper
+
+# Rider
+.idea_modules/
+*.iml
+
+# Local Environment/Profile Settings
+local.settings.json
+
+
+# ============================================================================
+# Azure-related
+# ============================================================================
+local.settings.json
+*.publishsettings
+
+
+# ============================================================================
+# Project-Specific Ignores
+# ============================================================================
+# Flutter (for documentation reference)
+*.apk
+*.app
+*.ipa
+*.zip
+*.tar.gz
+
+# Node/NPM (if used for build scripts)
+node_modules/
+npm-debug.log
+
+# Python virtual environments (if scripts exist)
+venv/
+env/
+.Python
+
+# ============================================================================
+# Rider diagnostics
+# ============================================================================
+.idea_modules/
+*.DotSettings.user
+*.DotSettings
+
+# ============================================================================
+# Temporary development files
+# ============================================================================
+*.sln.iml
+workspace.xml
+tasks.xml

@@ -1,0 +1,32 @@
+version: "3.9"
+services:
+  api:
+    container_name: backend
+    build:
+      context: ./backend
+      dockerfile: Dockerfile
+    ports:
+      - "5008:5008"
+    environment:
+      ASPNETCORE_ENVIRONMENT: Development
+      Firebase__CredentialsPath: /app/secrets/serviceAccountKey.json
+      Firebase__ApiKey: ${FIREBASE_API_KEY}
+    volumes:
+      - ./backend:/src
+      - ${FIREBASE_CREDENTIALS_PATH_HOST:-./serviceAccountKey.json}:/app/secrets/serviceAccountKey.json:ro
+
+  mobile:
+    container_name: mobile
+    build:
+      context: ./mobile
+      dockerfile: Dockerfile
+    volumes:
+      - ./mobile:/app
+      - flutter_pub_cache:/root/.pub-cache
+    ports:
+      - "8080:8080"
+    depends_on:
+      - api
+
+volumes:
+  flutter_pub_cache:
